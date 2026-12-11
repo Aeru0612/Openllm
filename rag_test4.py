@@ -13,7 +13,7 @@ LangServe 서버(로컬 PC의 Ollama 맞춤형 LLM)를 원격으로 호출하는
      session_state["store"] 에 session_id 별 대화 기록을 저장하는 get_session_history 를 사용
   2) 대화 기록 저장/불러오기: 대화를 data/chat_history/*.json 에 저장하고
      사이드바에서 예전 대화를 다시 열거나 새 대화를 시작할 수 있음
-  3) 사용자 정보: user_profile.json 의 이름/학번을 시스템 프롬프트에 넣어서
+  3) 사용자 정보: user_profile.json 의 이름/학번(+전화번호/주소)을 시스템 프롬프트에 넣어서
      "내가 누구지?" 라고 물으면 이름과 학번을 답함 (사이드바 '내 정보'에서 수정 가능)
   4) ngrok 도메인으로 챗봇 화면을 공개할 때: APP_PASSWORD 가 있으면 외부 접속자에게 비밀번호를 묻고,
      외부 접속자는 원격 LLM 주소를 바꿀 수 없음
@@ -62,7 +62,9 @@ UPLOAD_DIR = DATA_DIR / "uploads"
 HISTORY_DIR = DATA_DIR / "chat_history"
 PROFILE_FILE = BASE_DIR / "user_profile.json"
 DEFAULT_LANGSERVE_URL = "http://127.0.0.1:8000/llm/"
-DEFAULT_PROFILE = {"name": "신동진", "student_id": "2670040"}
+DEFAULT_PROFILE = {"name": "신동진", "student_id": "2670040", "phone": "", "address": ""}
+# 전화번호/주소는 user_profile.json 에 없으면 Streamlit Secrets(또는 환경변수)의 USER_PHONE, USER_ADDRESS 를 사용
+# -> 공개 GitHub 저장소에 개인정보를 올리지 않고 Cloud 앱에서만 쓸 수 있게
 GREETING = "안녕하세요! 주어진 문서에 대해 궁금하신 것이 있으면 언제든 물어봐주세요!"
 MAX_HISTORY_MESSAGES = 10  # LLM에 함께 보낼 최근 대화 수 (질문+답변 5쌍)
 
@@ -120,9 +122,19 @@ def password_gate():
 def load_profile():
     try:
         data = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
-        return {"name": data.get("name", ""), "student_id": str(data.get("student_id", ""))}
+        profile = {
+            "name": data.get("name", ""),
+            "student_id": str(data.get("student_id", "")),
+            "phone": str(data.get("phone", "")),
+            "address": str(data.get("address", "")),
+        }
     except Exception:
-        return dict(DEFAULT_PROFILE)
+        profile = dict(DEFAULT_PROFILE)
+    if not profile["phone"]:
+        profile["phone"] = str(get_setting("USER_PHONE"))
+    if not profile["address"]:
+        profile["address"] = str(get_setting("USER_ADDRESS"))
+    return profile
 
 
 def save_profile(profile):
@@ -141,6 +153,16 @@ def build_system_prompt(profile):
     # ChatPromptTemplate 에서 { } 가 변수로 해석되지 않도록 이스케이프
     name = profile["name"].replace("{", "{{").replace("}", "}}")
     sid = profile["student_id"].replace("{", "{{").replace("}", "}}")
+    phone = profile.get("phone", "").replace("{", "{{").replace("}", "}}")
+    address = profile.get("address", "").replace("{", "{{").replace("}", "}}")
+    extra = ""
+    if phone:
+        extra += f"\n- 전화번호: {phone}"
+    if address:
+        extra += f"\n- 주소: {address}"
+    extra_rule = ""
+    if phone or address:
+        extra_rule = "\n- 사용자가 자신의 전화번호나 주소를 물으면 위 정보로 답하세요."
     return f"""당신의 이름은 '{AI_NAME}'이며, 동서울대학교 컴퓨터소프트웨어과 안내를 돕는 AI 어시스턴트입니다.
 항상 한국어로, 1~3문장 이내로 답하세요.
 
@@ -150,9 +172,9 @@ def build_system_prompt(profile):
 
 [사용자(지금 대화하는 사람) 정보]
 - 이름: {name}
-- 학번: {sid}
+- 학번: {sid}{extra}
 - 이 정보는 사용자가 자기 자신(나, 난, 내, 저, 제)에 대해 물을 때만 사용하세요. 그 밖의 질문에 사용자 이름을 답으로 쓰지 마세요.
-- 사용자가 자신이 누구인지 물으면 이름과 학번을 둘 다 말하세요.
+- 사용자가 자신이 누구인지 물으면 이름과 학번을 둘 다 말하세요.{extra_rule}
 
 [규칙]
 - 이전 대화를 기억하고, '방금 질문', '이전 질문' 같은 말이 나오면 대화 기록에서 바로 앞의 질문과 답을 찾아 답하세요.
@@ -396,8 +418,11 @@ def main():
             st.markdown(f"**🙋 내 정보** : {profile['name']} ({profile['student_id']})")
             name = st.text_input("이름", value=profile["name"])
             student_id = st.text_input("학번", value=profile["student_id"])
+            phone = st.text_input("전화번호", value=profile.get("phone", ""))
+            address = st.text_input("주소", value=profile.get("address", ""))
             if st.button("내 정보 저장", key="save_profile"):
-                st.session_state["profile"] = {"name": name.strip(), "student_id": student_id.strip()}
+                st.session_state["profile"] = {"name": name.strip(), "student_id": student_id.strip(),
+                                               "phone": phone.strip(), "address": address.strip()}
                 save_profile(st.session_state["profile"])
                 st.rerun()
 
